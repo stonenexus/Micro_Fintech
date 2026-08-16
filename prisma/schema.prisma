@@ -1,0 +1,313 @@
+// ============================================
+// Schéma Prisma — Épargne Coopérative
+// Base de données : MySQL
+// Convention : montants en entiers (FCFA)
+// ============================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================
+// Utilisateur
+// ============================
+model User {
+  id            String   @id @default(uuid())
+  username      String   @unique
+  password      String                    // hashé avec bcrypt
+  firstName     String   @map("first_name")
+  lastName      String   @map("last_name")
+  email         String
+  phone         String
+  role          UserRole @default(AGENT_AGENCE)
+  agencyId      String?  @map("agency_id")
+  agency        Agency?  @fields([id])
+  isActive      Boolean  @default(true) @map("is_active")
+  loginAttempts Int      @default(0) @map("login_attempts")
+  lockedUntil   DateTime? @map("locked_until")
+  lastLoginAt   DateTime? @map("last_login_at")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  operations  Operation[]  @relation("CreatedBy")
+  validations Operation[]  @relation("ValidatedBy")
+  auditLogs   AuditLog[]
+  backups     BackupRecord[]
+
+  @@map("users")
+}
+
+enum UserRole {
+  SUPER_ADMIN
+  DIRECTION
+  CHEF_AGENCE
+  AGENT_AGENCE
+  COLLECTRICE
+  AUDITEUR
+}
+
+// ============================
+// Agence
+// ============================
+model Agency {
+  id        String   @id @default(uuid())
+  name      String
+  code      String   @unique
+  address   String
+  phone     String
+  city      String
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  users     User[]
+  booklets  Booklet[]
+  savers    Saver[]
+  operations Operation[]
+  dailyControls DailyControl[]
+
+  @@map("agencies")
+}
+
+// ============================
+// Livret / Carnet
+// ============================
+model Booklet {
+  id             String         @id @default(uuid())
+  number         String         @unique
+  status         BookletStatus  @default(EN_STOCK)
+  agencyId       String?        @map("agency_id")
+  agency         Agency?        @fields([id])
+  collectriceId  String?        @map("collectrice_id")
+  collectrice    User?          @relation("BookletCollectrice", fields: [collectriceId], references: [id])
+  saverId        String?        @map("saver_id")
+  saver          Saver?
+  soldAt         DateTime?      @map("sold_at")
+  createdAt      DateTime       @default(now()) @map("created_at")
+  updatedAt      DateTime       @updatedAt @map("updated_at")
+
+  operations Operation[]
+  history    BookletHistory[]
+
+  @@map("booklets")
+}
+
+enum BookletStatus {
+  EN_STOCK
+  AFFECTE_AGENCE
+  AFFECTE_COLLECTRICE
+  VENDU
+  ACTIF
+  BLOQUE
+  PERDU
+  REMPLACE
+  CLOTURE
+  ANNULE
+}
+
+model BookletHistory {
+  id          String        @id @default(uuid())
+  bookletId   String        @map("booklet_id")
+  booklet     Booklet       @fields([id])
+  fromStatus  BookletStatus @map("from_status")
+  toStatus    BookletStatus @map("to_status")
+  changedBy   String        @map("changed_by")
+  comment     String?
+  createdAt   DateTime      @default(now()) @map("created_at")
+
+  @@map("booklet_history")
+}
+
+// ============================
+// Épargnant
+// ============================
+model Saver {
+  id            String       @id @default(uuid())
+  firstName     String       @map("first_name")
+  lastName      String       @map("last_name")
+  phone         String
+  address       String
+  cni           String       @unique
+  bookletId     String       @unique @map("booklet_id")
+  booklet       Booklet      @relation(fields: [bookletId], references: [id])
+  agencyId      String       @map("agency_id")
+  agency        Agency       @fields([id])
+  collectriceId String?      @map("collectrice_id")
+  collectrice   User?        @relation("SaverCollectrice", fields: [collectriceId], references: [id])
+  status        SaverStatus  @default(ACTIF)
+  createdAt     DateTime     @default(now()) @map("created_at")
+  updatedAt     DateTime     @updatedAt @map("updated_at")
+
+  operations Operation[]
+
+  @@map("savers")
+}
+
+enum SaverStatus {
+  ACTIF
+  BLOQUE
+  CLOTURE
+}
+
+// ============================
+// Journal unique des opérations
+// ============================
+model Operation {
+  id                String          @id @default(uuid())
+  reference         String          @unique
+  saverId           String          @map("saver_id")
+  saver             Saver           @fields([id])
+  bookletId         String          @map("booklet_id")
+  booklet           Booklet         @fields([id])
+  agencyId          String          @map("agency_id")
+  agency            Agency          @fields([id])
+  collectriceId     String?         @map("collectrice_id")
+  collectrice       User?           @relation("OperationCollectrice", fields: [collectriceId], references: [id])
+  type              OperationType
+  amount            Int                                // FCFA en entier
+  direction         OperationDirection
+  operationDate     DateTime        @map("operation_date") @db.Date
+  status            OperationStatus @default(PENDING)
+  createdBy         String          @map("created_by")
+  creator           User            @relation("CreatedBy", fields: [createdBy], references: [id])
+  validatedBy       String?         @map("validated_by")
+  validator         User?           @relation("ValidatedBy", fields: [validatedBy], references: [id])
+  cancellationReason String?        @map("cancellation_reason")
+  comment           String?
+  createdAt         DateTime        @default(now()) @map("created_at")
+  updatedAt         DateTime        @updatedAt @map("updated_at")
+
+  @@index([saverId])
+  @@index([agencyId])
+  @@index([type])
+  @@index([operationDate])
+  @@index([status])
+  @@map("operations")
+}
+
+enum OperationType {
+  COLLECTE
+  RETRAIT
+  FRAIS_CARNET
+  COMMISSION_MENSUELLE
+  COMMISSION_RETRAIT
+  CORRECTION
+  ANNULATION
+}
+
+enum OperationDirection {
+  IN
+  OUT
+}
+
+enum OperationStatus {
+  PENDING
+  VALIDATED
+  CANCELLED
+}
+
+// ============================
+// Paliers de commission
+// ============================
+model CommissionTier {
+  id        String          @id @default(uuid())
+  type      CommissionType
+  minAmount Int             @map("min_amount")     // FCFA entier
+  maxAmount Int?            @map("max_amount")     // null = illimité
+  rate      Float                                 // pourcentage
+  isActive  Boolean         @default(true) @map("is_active")
+  createdAt DateTime        @default(now()) @map("created_at")
+  updatedAt DateTime        @updatedAt @map("updated_at")
+
+  @@map("commission_tiers")
+}
+
+enum CommissionType {
+  FRAIS_CARNET
+  COMMISSION_MENSUELLE
+  COMMISSION_RETRAIT
+  PENALITE
+}
+
+// Suivi des commissions déjà appliquées (éviter les doublons)
+model CommissionApplication {
+  id          String   @id @default(uuid())
+  saverId     String   @map("saver_id")
+  type        CommissionType
+  period      String                           // "2026-01" pour mensuelle, "2026-01-15" pour retrait
+  amount      Int
+  operationId String   @map("operation_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@unique([saverId, type, period])
+  @@map("commission_applications")
+}
+
+// ============================
+// Contrôle journalier des collecteurs
+// ============================
+model DailyControl {
+  id             String              @id @default(uuid())
+  collectriceId  String              @map("collectrice_id")
+  collectrice    User                @fields([id])
+  agencyId       String              @map("agency_id")
+  agency         Agency              @fields([id])
+  controlDate    DateTime            @map("control_date") @db.Date
+  totalCollected Int                 @map("total_collected")
+  totalReversed  Int                 @map("total_reversed")
+  difference     Int
+  status         DailyControlStatus  @default(OPEN)
+  validatedBy    String?             @map("validated_by")
+  comment        String?
+  createdAt      DateTime            @default(now()) @map("created_at")
+  updatedAt      DateTime            @updatedAt @map("updated_at")
+
+  @@unique([collectriceId, controlDate])
+  @@map("daily_controls")
+}
+
+enum DailyControlStatus {
+  OPEN
+  VALIDATED
+  CLOSED
+}
+
+// ============================
+// Journal d'audit
+// ============================
+model AuditLog {
+  id         String   @id @default(uuid())
+  userId     String   @map("user_id")
+  user       User     @fields([id])
+  action     String
+  module     String
+  oldValue   String?  @map("old_value") @db.Text
+  newValue   String?  @map("new_value") @db.Text
+  ipAddress  String   @map("ip_address")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@index([module])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// ============================
+// Sauvegardes
+// ============================
+model BackupRecord {
+  id        String   @id @default(uuid())
+  filename  String
+  filepath  String
+  size      Int                                  // en octets
+  createdBy String   @map("created_by")
+  creator   User     @fields([id])
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("backup_records")
+}
